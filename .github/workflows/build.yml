@@ -74,21 +74,54 @@ jobs:
 
       # The Catalyst slice, built as google/dawn's own ci.yml `mobile-apple` job builds the others (the same ios-cmake
       # toolchain pin, cmake cache and flags), with PLATFORM=MAC_CATALYST_UNIVERSAL and the Metal patch Dawn lacks.
-      - name: Check out Dawn at the commit
+      # Every expensive step is cached by the Dawn commit, and each cache is saved as soon as it is filled, so a run that
+      # fails later starts the next attempt past it: the pristine checkout with its submodules, the host protoc, and
+      # ccache's objects for the Catalyst build.
+      - name: Restore Dawn's checkout
         if: inputs.catalyst
+        id: src
+        uses: actions/cache/restore@v4
+        with:
+          path: dawn
+          key: dawn-src-${{ inputs.dawn_commit }}
+
+      - name: Check out Dawn at the commit
+        if: inputs.catalyst && steps.src.outputs.cache-hit != 'true'
         run: |
           git init -q dawn && cd dawn
           git remote add origin https://github.com/google/dawn.git
           git fetch -q --depth 1 origin "$DAWN_COMMIT"
           git checkout -q FETCH_HEAD
-          git submodule update --init --depth 1  # not --recursive: as google/dawn's `submodules: true`; ANGLE nests a chrome-internal submodule
+          # Not --recursive, as google/dawn's `submodules: true`: ANGLE nests a chrome-internal submodule.
+          git submodule update --init --depth 1 --jobs 8
+
+      - name: Save Dawn's checkout
+        if: inputs.catalyst && steps.src.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: dawn
+          key: dawn-src-${{ inputs.dawn_commit }}
+
+      - name: Patch Dawn and fetch the toolchain
+        if: inputs.catalyst
+        working-directory: dawn
+        run: |
           git apply ../patches/metal-platforms.patch
           mkdir -p build-tools
           curl -sSfL -o build-tools/apple.toolchain.cmake \
             https://raw.githubusercontent.com/leetal/ios-cmake/6fa909e133b92343db2d099e0478448c05ffec1a/ios.toolchain.cmake
+          brew install ccache ninja >/dev/null
+
+      - name: Restore the host protoc
+        if: inputs.catalyst
+        id: protoc
+        uses: actions/cache/restore@v4
+        with:
+          path: protoc-bin
+          key: dawn-protoc-${{ inputs.dawn_commit }}
 
       - name: Build host protoc
-        if: inputs.catalyst
+        if: inputs.catalyst && steps.protoc.outputs.cache-hit != 'true'
         working-directory: dawn
         run: |
           cmake -G Ninja -S . -B out/host \
@@ -100,11 +133,28 @@ jobs:
             -DTINT_BUILD_WGSL_READER=OFF -DTINT_BUILD_WGSL_WRITER=OFF -DTINT_BUILD_GLSL_VALIDATOR=OFF \
             -DTINT_BUILD_IR_BINARY=OFF -DCMAKE_BUILD_TYPE=Release
           cmake --build out/host --target protoc
+          mkdir -p ../protoc-bin && cp out/host/protoc ../protoc-bin/protoc
+
+      - name: Save the host protoc
+        if: inputs.catalyst && steps.protoc.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: protoc-bin
+          key: dawn-protoc-${{ inputs.dawn_commit }}
+
+      - name: Restore ccache
+        if: inputs.catalyst
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/Library/Caches/ccache
+          key: ccache-catalyst-${{ inputs.dawn_commit }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-catalyst-${{ inputs.dawn_commit }}-
 
       - name: Build the Mac Catalyst slice
         if: inputs.catalyst
         working-directory: dawn
         run: |
+          ccache --max-size=5G >/dev/null
           cmake -S . -B out/catalyst -G Ninja \
             -DDAWN_MOBILE_BUILD=apple \
             -C .github/workflows/dawn-ci.cmake \
@@ -112,12 +162,21 @@ jobs:
             -DPLATFORM=MAC_CATALYST_UNIVERSAL -DDEPLOYMENT_TARGET=14.0 \
             -DENABLE_BITCODE=OFF -DENABLE_ARC=OFF -DENABLE_VISIBILITY=OFF \
             -DCMAKE_BUILD_TYPE=Release \
-            -DPROTOC_EXECUTABLE=$PWD/out/host/protoc
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DPROTOC_EXECUTABLE=$GITHUB_WORKSPACE/protoc-bin/protoc
           ninja -C out/catalyst
+          ccache --show-stats | head -5
           lib=$(find out/catalyst -name libwebgpu_dawn.a | head -n 1)
           [ -n "$lib" ] || { echo "::error::no libwebgpu_dawn.a in out/catalyst"; exit 1; }
           lipo -info "$lib"
           echo "CATALYST_LIB=$PWD/$lib" >> "$GITHUB_ENV"
+
+      - name: Save ccache
+        if: always() && inputs.catalyst
+        uses: actions/cache/save@v4
+        with:
+          path: ~/Library/Caches/ccache
+          key: ccache-catalyst-${{ inputs.dawn_commit }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Zip the XCFramework at the zip's root, as Dawn.xcframework
         run: |
