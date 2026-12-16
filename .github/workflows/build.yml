@@ -81,7 +81,7 @@ jobs:
           git remote add origin https://github.com/google/dawn.git
           git fetch -q --depth 1 origin "$DAWN_COMMIT"
           git checkout -q FETCH_HEAD
-          git submodule update --init --depth 1 --recursive
+          git submodule update --init --depth 1  # not --recursive: as google/dawn's `submodules: true`; ANGLE nests a chrome-internal submodule
           git apply ../patches/metal-platforms.patch
           mkdir -p build-tools
           curl -sSfL -o build-tools/apple.toolchain.cmake \
