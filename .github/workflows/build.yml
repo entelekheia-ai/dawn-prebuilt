@@ -22,7 +22,7 @@ on:
         description: release number for this commit; the release is tagged dawn-<short commit>.<n>
         required: true
       catalyst:
-        description: also build a Mac Catalyst slice (not implemented yet)
+        description: also build a Mac Catalyst slice (arm64 + x86_64) from the commit, with patches/metal-platforms.patch
         type: boolean
         default: false
 
@@ -36,7 +36,7 @@ concurrency:
 jobs:
   build:
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 120
     env:
       GH_TOKEN: ${{ github.token }}
       DAWN_TAG: ${{ inputs.dawn_tag }}
@@ -46,13 +46,6 @@ jobs:
       CATALYST: ${{ inputs.catalyst }}
     steps:
       - uses: actions/checkout@v5
-
-      - name: Refuse what this workflow does not do yet
-        run: |
-          if [ "$CATALYST" = "true" ]; then
-            echo "::error::the catalyst branch is not implemented yet"
-            exit 1
-          fi
 
       - name: Name the release and refuse an existing one
         run: |
@@ -79,12 +72,66 @@ jobs:
           tar -xzf "work/$asset" -C work/up
           echo "ASSET=$asset" >> "$GITHUB_ENV"
 
+      # The Catalyst slice, built as google/dawn's own ci.yml `mobile-apple` job builds the others (the same ios-cmake
+      # toolchain pin, cmake cache and flags), with PLATFORM=MAC_CATALYST_UNIVERSAL and the Metal patch Dawn lacks.
+      - name: Check out Dawn at the commit
+        if: inputs.catalyst
+        run: |
+          git init -q dawn && cd dawn
+          git remote add origin https://github.com/google/dawn.git
+          git fetch -q --depth 1 origin "$DAWN_COMMIT"
+          git checkout -q FETCH_HEAD
+          git submodule update --init --depth 1 --recursive
+          git apply ../patches/metal-platforms.patch
+          mkdir -p build-tools
+          curl -sSfL -o build-tools/apple.toolchain.cmake \
+            https://raw.githubusercontent.com/leetal/ios-cmake/6fa909e133b92343db2d099e0478448c05ffec1a/ios.toolchain.cmake
+
+      - name: Build host protoc
+        if: inputs.catalyst
+        working-directory: dawn
+        run: |
+          cmake -G Ninja -S . -B out/host \
+            -DDAWN_BUILD_PROTOBUF=ON -DDAWN_BUILD_SAMPLES=OFF -DDAWN_BUILD_NODE=OFF \
+            -DDAWN_ENABLE_VULKAN=OFF -DDAWN_ENABLE_METAL=OFF -DDAWN_ENABLE_D3D12=OFF -DDAWN_ENABLE_D3D11=OFF \
+            -DDAWN_ENABLE_OPENGLES=OFF -DDAWN_ENABLE_DESKTOP_GL=OFF -DDAWN_ENABLE_NULL=OFF \
+            -DDAWN_USE_X11=OFF -DDAWN_USE_WAYLAND=OFF -DDAWN_USE_GLFW=OFF -DDAWN_BUILD_TESTS=OFF \
+            -DTINT_BUILD_CMD_TOOLS=OFF -DTINT_BUILD_DOCS=OFF -DTINT_BUILD_TESTS=OFF \
+            -DTINT_BUILD_WGSL_READER=OFF -DTINT_BUILD_WGSL_WRITER=OFF -DTINT_BUILD_GLSL_VALIDATOR=OFF \
+            -DTINT_BUILD_IR_BINARY=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build out/host --target protoc
+
+      - name: Build the Mac Catalyst slice
+        if: inputs.catalyst
+        working-directory: dawn
+        run: |
+          cmake -S . -B out/catalyst -G Ninja \
+            -DDAWN_MOBILE_BUILD=apple \
+            -C .github/workflows/dawn-ci.cmake \
+            -DCMAKE_TOOLCHAIN_FILE=build-tools/apple.toolchain.cmake \
+            -DPLATFORM=MAC_CATALYST_UNIVERSAL -DDEPLOYMENT_TARGET=14.0 \
+            -DENABLE_BITCODE=OFF -DENABLE_ARC=OFF -DENABLE_VISIBILITY=OFF \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DPROTOC_EXECUTABLE=$PWD/out/host/protoc
+          ninja -C out/catalyst
+          lib=$(find out/catalyst -name libwebgpu_dawn.a | head -n 1)
+          [ -n "$lib" ] || { echo "::error::no libwebgpu_dawn.a in out/catalyst"; exit 1; }
+          lipo -info "$lib"
+          echo "CATALYST_LIB=$PWD/$lib" >> "$GITHUB_ENV"
+
       - name: Zip the XCFramework at the zip's root, as Dawn.xcframework
         run: |
           src=$(find work/up -maxdepth 1 -name '*.xcframework' | head -n 1)
           [ -n "$src" ] || { echo "::error::no .xcframework in the archive"; exit 1; }
           mkdir -p work/out
-          mv "$src" work/out/Dawn.xcframework
+          if [ "$CATALYST" = "true" ]; then
+            # Google's three slices, unchanged, joined with the Catalyst one.
+            args=""
+            for lib in "$src"/*/libwebgpu_dawn.a; do args="$args -library $lib"; done
+            xcodebuild -create-xcframework $args -library "$CATALYST_LIB" -output work/out/Dawn.xcframework
+          else
+            mv "$src" work/out/Dawn.xcframework
+          fi
           (cd work/out && ditto -c -k --keepParent Dawn.xcframework ../Dawn.xcframework.zip)
           echo "CHECKSUM=$(swift package compute-checksum work/Dawn.xcframework.zip)" >> "$GITHUB_ENV"
           echo "SLICES=$(cd work/out/Dawn.xcframework && ls -d */ | tr -d / | jq -R . | jq -sc .)" >> "$GITHUB_ENV"
