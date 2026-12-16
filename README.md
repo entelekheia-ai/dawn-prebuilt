@@ -32,8 +32,9 @@ Add the binary target above to your `Package.swift`, with the URL and checksum o
 release's `manifest.json` carries both. The zip holds the library only. Dawn's C header, `webgpu.h`, comes from
 google/dawn's `dawn-headers-<commit>.tar.gz` of the same Dawn release; vendor it beside the module map that imports it.
 
-The slices are google/dawn's: `ios-arm64`, `ios-arm64_x86_64-simulator` and `macos-arm64_x86_64`. Mac Catalyst
-has no slice yet.
+The slices are google/dawn's: `ios-arm64`, `ios-arm64_x86_64-simulator` and `macos-arm64_x86_64`. A release built
+with `catalyst` adds `ios-arm64_x86_64-maccatalyst`, built here from Dawn's source at the same commit; `dawn-b1236a9.2`
+is the first.
 
 ## What a release holds
 
