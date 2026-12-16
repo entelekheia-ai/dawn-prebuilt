@@ -50,6 +50,17 @@ names, check the SHA-256, and compare the two XCFrameworks.
 A release is never rebuilt. The checksum is of the zip's bytes, and a second zip of the same framework differs in
 its timestamps, so it would break every package pinned to the first.
 
+## Acknowledgements
+
+- [Dawn](https://dawn.googlesource.com/dawn), by the Dawn and Tint authors (BSD-3-Clause): every byte of Google's
+  slices is theirs, and the Mac Catalyst slice follows the recipe of google/dawn's own CI — the `mobile-apple` job of
+  [`.github/workflows/ci.yml`](https://github.com/google/dawn/blob/b1236a9bb4a47f1262bc3acb253bb1c2181e90dd/.github/workflows/ci.yml)
+  and its pinned [`ios-cmake`](https://github.com/leetal/ios-cmake) toolchain.
+- [react-native-skia](https://github.com/Shopify/react-native-skia), by Shopify (MIT): `patches/metal-platforms.patch`,
+  which lets Dawn's Metal backend build for Mac Catalyst, is theirs, taken unchanged from
+  [`packages/skia/scripts/dawn-patches/metal-platforms.patch`](https://github.com/Shopify/react-native-skia/blob/7b38b7d5bd50abc4eb5cf941291acd0612a29db4/packages/skia/scripts/dawn-patches/metal-platforms.patch)
+  at commit `7b38b7d`, with its own header kept; its licence is [`patches/LICENSE-react-native-skia`](patches/LICENSE-react-native-skia).
+
 ## License
 
 Dawn is BSD-3-Clause; its [`LICENSE`](LICENSE) is here and in every release. Building a release:
