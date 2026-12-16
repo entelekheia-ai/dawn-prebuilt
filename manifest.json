@@ -1,1 +1,21 @@
-{ "releases": [] }
+{
+  "releases": [
+    {
+      "tag": "dawn-b1236a9.1",
+      "url": "https://github.com/entelekheia-ai/dawn-prebuilt/releases/download/dawn-b1236a9.1/Dawn.xcframework.zip",
+      "checksum": "707b4f43bab1fc15caae9dda70e7e69b5e04c8b5f7a12c9ec5caee59b0027bdb",
+      "slices": [
+        "ios-arm64_x86_64-simulator",
+        "ios-arm64",
+        "macos-arm64_x86_64"
+      ],
+      "upstream": {
+        "repository": "google/dawn",
+        "tag": "v20261002.154047",
+        "commit": "b1236a9bb4a47f1262bc3acb253bb1c2181e90dd",
+        "asset": "dawn-apple-b1236a9bb4a47f1262bc3acb253bb1c2181e90dd.xcframework.tar.gz",
+        "sha256": "a1398bdb9a6584190b028ea303007a4edaa2ab8180a04dfdffb3c5f4faba0f6c"
+      }
+    }
+  ]
+}
