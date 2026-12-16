@@ -1,0 +1,117 @@
+# Repackages one google/dawn Apple XCFramework as the zip a SwiftPM binary target fetches by URL, and publishes it
+# as a release of this repository with its SwiftPM checksum. Runs only by hand: whoever bumps a Dawn pin decides
+# a build is wanted. The upstream archive is checked against the SHA-256 given as input before anything is built,
+# and a release tag that already exists is refused, because a second zip of the same bytes differs in timestamps
+# and would break every consumer pinned to the first one's checksum.
+
+name: build
+
+on:
+  workflow_dispatch:
+    inputs:
+      dawn_tag:
+        description: google/dawn release tag (e.g. v20261002.154047)
+        required: true
+      dawn_commit:
+        description: full Dawn commit the release was built from
+        required: true
+      sha256:
+        description: SHA-256 of google/dawn's dawn-apple-<commit>.xcframework.tar.gz, as the consumer's pin records it
+        required: true
+      n:
+        description: release number for this commit; the release is tagged dawn-<short commit>.<n>
+        required: true
+      catalyst:
+        description: also build a Mac Catalyst slice (not implemented yet)
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DAWN_TAG: ${{ inputs.dawn_tag }}
+      DAWN_COMMIT: ${{ inputs.dawn_commit }}
+      WANT_SHA: ${{ inputs.sha256 }}
+      N: ${{ inputs.n }}
+      CATALYST: ${{ inputs.catalyst }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Refuse what this workflow does not do yet
+        run: |
+          if [ "$CATALYST" = "true" ]; then
+            echo "::error::the catalyst branch is not implemented yet"
+            exit 1
+          fi
+
+      - name: Name the release and refuse an existing one
+        run: |
+          printf '%s' "$DAWN_COMMIT" | grep -Eq '^[0-9a-f]{40}$' || { echo "::error::dawn_commit must be a full 40-hex commit"; exit 1; }
+          printf '%s' "$WANT_SHA" | grep -Eq '^[0-9a-f]{64}$' || { echo "::error::sha256 must be 64 hex digits"; exit 1; }
+          printf '%s' "$N" | grep -Eq '^[1-9][0-9]*$' || { echo "::error::n must be a positive integer"; exit 1; }
+          tag="dawn-$(printf '%s' "$DAWN_COMMIT" | cut -c1-7).$N"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "::error::release $tag exists; a release is never rebuilt, take the next n"
+            exit 1
+          fi
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+
+      - name: Download google/dawn's Apple archive and check its SHA-256
+        run: |
+          asset="dawn-apple-$DAWN_COMMIT.xcframework.tar.gz"
+          mkdir -p work/up
+          curl -sSfL -o "work/$asset" "https://github.com/google/dawn/releases/download/$DAWN_TAG/$asset"
+          got=$(shasum -a 256 "work/$asset" | cut -d' ' -f1)
+          if [ "$got" != "$WANT_SHA" ]; then
+            echo "::error::$asset has sha256 $got, the input says $WANT_SHA; nothing is published"
+            exit 1
+          fi
+          tar -xzf "work/$asset" -C work/up
+          echo "ASSET=$asset" >> "$GITHUB_ENV"
+
+      - name: Zip the XCFramework at the zip's root, as Dawn.xcframework
+        run: |
+          src=$(find work/up -maxdepth 1 -name '*.xcframework' | head -n 1)
+          [ -n "$src" ] || { echo "::error::no .xcframework in the archive"; exit 1; }
+          mkdir -p work/out
+          mv "$src" work/out/Dawn.xcframework
+          (cd work/out && ditto -c -k --keepParent Dawn.xcframework ../Dawn.xcframework.zip)
+          echo "CHECKSUM=$(swift package compute-checksum work/Dawn.xcframework.zip)" >> "$GITHUB_ENV"
+          echo "SLICES=$(cd work/out/Dawn.xcframework && ls -d */ | tr -d / | jq -R . | jq -sc .)" >> "$GITHUB_ENV"
+
+      - name: Write the release's manifest entry
+        run: |
+          jq -n --arg tag "$TAG" --arg dawn_tag "$DAWN_TAG" --arg commit "$DAWN_COMMIT" --arg asset "$ASSET" \
+                --arg sha "$WANT_SHA" --arg checksum "$CHECKSUM" --argjson slices "$SLICES" \
+                --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/Dawn.xcframework.zip" \
+            '{tag: $tag, url: $url, checksum: $checksum, slices: $slices,
+              upstream: {repository: "google/dawn", tag: $dawn_tag, commit: $commit, asset: $asset, sha256: $sha}}' \
+            > work/manifest.json
+          cat work/manifest.json
+
+      - name: Publish the release
+        run: |
+          cp LICENSE work/LICENSE
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" \
+            --notes "Dawn $DAWN_COMMIT ($DAWN_TAG), repackaged from google/dawn's $ASSET (sha256 $WANT_SHA). SwiftPM checksum: $CHECKSUM" \
+            work/Dawn.xcframework.zip work/manifest.json work/LICENSE
+
+      - name: Record the release in manifest.json
+        run: |
+          jq --slurpfile entry work/manifest.json '.releases += $entry' manifest.json > work/all.json
+          mv work/all.json manifest.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add manifest.json
+          git commit -m "manifest: $TAG"
+          git push
